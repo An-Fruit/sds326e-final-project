@@ -1,9 +1,10 @@
 ---
-title: "SDS 326E Project Proposal: Credit Card Defaulting Datset"
+title: "Credit Card Defaults in Taiwan"
+author: "Andre Zhang, Joshua Bajowa, Emanuel Ondoy, and Walton Kunu"
 output:
+  pdf_document: default
   html_document:
     theme: readable
-  pdf_document: default
 fontsize: 11pt
 geometry: margin=1in
 ---
@@ -79,25 +80,11 @@ for a particular client (record). In the supplied file, `r fmt_n(n_defaults)` cl
 (`r fmt_pct(default_rate)`) defaulted. From this, we can see that class imbalance exists between the defaulting vs. 
 non-defaulting clients.
 
-We propose four related research questions:
+Our 3 research questions that we wanted to know are:
 
-1. How is the frequency and recency of recorded payment delays associated with defaulting?
-
-- Compare default rates across repayment histories and use logistic regression to estimate associations while accounting for credit limit and customer characteristics.
-
-2. How much predictive information do financial variables provide beyond demographics, and vice versa?
-
-- Compare demographic only, financial only, and combined models on the same validation folds. 
-We can use financial predictors  include credit limit, repayment status, bills, and payments.
-
-3. Does the association between balance relative to credit limit and default differ by recent repayment status?
-
-- Examine interaction between September's bill to limit ratio and September's repayment status (should consider nonlinear model here maybe)
-
-4. Can clients be grouped by their observed financial behavior, and do those groups have different default rates?
-
-- Clustering using financial predictors only, then compare default rates across the resulting groups.
-
+1. Among clients with the same number of delayed months, does it matter w.r.t. defaulting rates how recently the last delay occurred?
+2. How much does each predictor group improve default prediction when we add financial history to demographics, or demographics to financial history?
+3. Do clients form distinct groups based on their average balances and payments relative to their credit limits? If so, how do default rates vary across those groups?
 
 # Data Preprocessing
 
@@ -120,7 +107,7 @@ audit <- data.frame(
 knitr::kable(audit, align = c("l", "r"))
 ```
 
-Since there aren't any missing cells or rows with duplicate IDs, we don't need to remote or impute any values.
+Since there aren't any missing cells or rows with duplicate IDs, we don't need to remove or impute any values.
 There are `r n_identical_records` repeated records after excluding ID, but these have distinct identifiers, so
 we assume that this is coincidental and not a data entry error with duplicate records. We decided to keep them and
 check sensitivity to repeated predictor profiles later during model evaluation for some of the research questions
@@ -131,7 +118,7 @@ above. The client ID is kept separately and not used as a predictor.
 Sex, education, and marital status are treated as categorical rather than numerical variables. The documentation 
 from the UCI repository defines education codes 1 - 4 and marital-status codes 1 - 3, but the CSV also includes education 
 codes 0, 5, and 6 along with marital status code 0. Since these other undocumented codes could have some predictive power,
-we chose to re-label them as a new `Unknown` categories instead of the existing `Other` categories.
+we chose to re-label them as an `Unknown` category instead of the existing `Other` categories.
 
 ```{r}
 client_id <- credit_raw$ID
@@ -186,7 +173,7 @@ credit$mean_payment_to_limit <- rowMeans(credit_raw[amount_cols]) / credit_raw$L
 
 demographic_predictors <- c("SEX", "EDUCATION", "MARRIAGE", "AGE")
 financial_predictors <- c("LIMIT_BAL", pay_cols, bill_cols, amount_cols)
-cluster_predictors <- c("delay_months", "mean_bill_to_limit", "mean_payment_to_limit")
+cluster_predictors <- c("mean_bill_to_limit", "mean_payment_to_limit")
 
 stopifnot(
   nrow(credit) == n_clients, ncol(credit) == 28L,
@@ -201,7 +188,7 @@ stopifnot(
 | Derived variable | Purpose |
 |:--|:--|
 | `delay_months` | Number of months with a positive repayment status code (0 - 6). Summarizes the frequency of recorded delays |
-| `bill_to_limit_sep` | September statement balance divided by credit limit. Used with September repayment status for the interaction question |
+| `bill_to_limit_sep` | September statement balance divided by credit limit. Describes the latest statement separately from the six-month average |
 | `mean_bill_to_limit` | Mean of the six statement balances divided by credit limit. Summarizes relative balances |
 | `mean_payment_to_limit` | Mean of the six payment amounts divided by credit limit. Summarizes relative payment amounts |
 
@@ -211,7 +198,109 @@ chose to keep negative ratios and ratios > 1.
 We chose to create `mean_payment_to_limit` to avoid the case where payment to bill ratios could be undefined
 when bills are 0.
 
-## Processed Dataset
+# Questions and preliminary analysis
+
+## 1. Does the timing of a delay matter at the same delay frequency?
+
+A September delay and an April delay each contribute one month to `delay_months`. To isolate timing in a first comparison, we examine clients with exactly one positive monthly status. The figure orders these clients by the month of that status. A positive code records a delay at that month's observation, so we count months with a delay on record, without assuming that each represents a new missed payment.
+
+```{r delay-timing, fig.width=7, fig.height=3.3, fig.cap="October default rates among clients with exactly one recorded month of delay. Labels give client counts and bars show 95% Wilson intervals."}
+months <- c("Sep", "Aug", "Jul", "Jun", "May", "Apr")
+delays <- as.matrix(credit_raw[pay_cols]) > 0
+recent <- months[max.col(delays * 1L, ties.method = "first")]
+recent[credit$delay_months == 0] <- "None"
+single <- credit$delay_months == 1
+groups <- split(credit$default[single], factor(recent[single], levels = rev(months)))
+rates <- vapply(groups, mean, numeric(1))
+limits <- vapply(groups, function(y) {
+  prop.test(sum(y), length(y), correct = FALSE)$conf.int
+}, numeric(2))
+par(mar = c(3, 4, 1, 1))
+plot(1:6, 100 * rates, pch = 19, xaxt = "n", xlab = "",
+     ylab = "October default (%)", ylim = c(0, max(limits) * 100 + 7))
+axis(1, at = 1:6, labels = names(groups))
+segments(1:6, 100 * limits[1, ], 1:6, 100 * limits[2, ])
+text(1:6, 100 * limits[2, ] + 3, labels = fmt_n(lengths(groups)), cex = 0.8)
+```
+
+The default rate was `r fmt_pct(rates["Apr"])` when the only recorded delay was in April and `r fmt_pct(rates["Sep"])` when it was in September. This comparison holds frequency fixed, but the groups may still differ in credit limit and customer characteristics. In the full analysis we will fit a logistic regression to all clients, treating delay frequency as a factor and adjusting for log credit limit, age, sex, education, and marital status. Among clients with a delay, we will compare that model with one that also includes the most recent delayed month using a likelihood-ratio test on the same clients. We will report adjusted odds ratios and 95% intervals and check the frequency-by-month counts before interpreting contrasts. For example, a client with six delayed months must have a September delay.
+
+## 2. What does each predictor group add to default prediction?
+
+We compare three logistic regressions on the same five validation folds, stratified by October default. Each client receives a probability from a model trained on the other four folds. The demographic model uses the four customer characteristics. The financial model uses the credit limit and all six months of statuses, bills, and payments. For this comparison we pool status codes of three or more months late to give sparse categories enough training observations. We use log-transformed limits and payments and a signed log transformation for bills to retain negative balances. The combined model includes both sets of predictors.
+
+```{r prediction}
+model_data <- credit
+for (nm in pay_cols) {
+  model_data[[nm]] <- factor(pmin(credit_raw[[nm]], 3))
+}
+for (nm in c("LIMIT_BAL", amount_cols, bill_cols)) {
+  x <- credit_raw[[nm]]
+  model_data[[nm]] <- sign(x) * log1p(abs(x))
+}
+set.seed(326)
+fold <- integer(n_clients)
+for (rows in split(seq_len(n_clients), credit$default)) {
+  fold[rows] <- sample(rep(1:5, length.out = length(rows)))
+}
+predictors <- list(Demographic = demographic_predictors, Financial = financial_predictors,
+                   Combined = c(demographic_predictors, financial_predictors))
+y <- credit$default
+metrics <- t(vapply(predictors, function(vars) {
+  prob <- numeric(length(y))
+  for (k in 1:5) {
+    fit <- glm(reformulate(vars, "default"), data = model_data[fold != k, ],
+               family = binomial())
+    prob[fold == k] <- predict(fit, model_data[fold == k, ], type = "response")
+  }
+  n1 <- sum(y)
+  auc <- (sum(rank(prob)[y == 1]) - n1 * (n1 + 1) / 2) / (n1 * sum(y == 0))
+  p <- pmin(pmax(prob, 1e-15), 1 - 1e-15)
+  c(AUC = auc, 'Log loss' = -mean(y * log(p) + (1 - y) * log1p(-p)))
+}, numeric(2)))
+knitr::kable(metrics, digits = 4, caption = "Performance on pooled out-of-fold predictions.")
+```
+
+Adding financial history to demographics changes ROC-AUC by `r sprintf("%+.4f", metrics["Combined", 1] - metrics["Demographic", 1])`. Adding demographics to financial history changes it by `r sprintf("%+.4f", metrics["Combined", 1] - metrics["Financial", 1])`. Higher AUC means the model more often ranks a client who defaults above one who pays. Lower log loss rewards more accurate probabilities and penalizes confident errors. In the final analysis we will examine both differences within each fold, plot precision against recall given the `r fmt_pct(default_rate)` default prevalence, and repeat validation with identical predictor profiles assigned to the same fold. These comparisons assess prediction for clients from this sample.
+
+## 3. Do balance and payment patterns form distinct groups?
+
+Two clients can carry similar balances relative to their limits yet pay very different amounts each month. To look for this pattern, we cluster clients on their six-month mean balance and mean payment, each expressed as a percentage of credit limit. The cluster inputs exclude repayment status and October default. We apply the inverse hyperbolic sine to each percentage to reduce the influence of extreme values while preserving zeros and negative balances, then standardize each coordinate.
+
+```{r profiles}
+z <- scale(asinh(100 * as.matrix(credit[cluster_predictors])))
+set.seed(327)
+sample_rows <- sample(n_clients, 1500)
+distances <- dist(z[sample_rows, ])
+ks <- 2:5
+fits <- lapply(ks, function(k) kmeans(z, k, nstart = 20, iter.max = 100))
+scores <- vapply(fits, function(fit) {
+  mean(cluster::silhouette(fit$cluster[sample_rows], distances)[, "sil_width"])
+}, numeric(1))
+knitr::kable(data.frame(Groups = ks, 'Mean silhouette' = round(scores, 3),
+                        check.names = FALSE))
+best <- fits[[which.max(scores)]]
+profiles <- do.call(rbind, lapply(split(credit, best$cluster), function(d) {
+  c(Clients = nrow(d), 'Balance / limit (%)' = 100 * median(d$mean_bill_to_limit),
+    'Payment / limit (%)' = 100 * median(d$mean_payment_to_limit),
+    'Default (%)' = 100 * mean(d$default))
+}))
+profiles <- profiles[order(profiles[, 2]), , drop = FALSE]
+rownames(profiles) <- NULL
+knitr::kable(profiles, digits = 2, caption = "Candidate groups ordered by median relative balance. Ratios are medians of client-level six-month averages.")
+```
+
+We fit each candidate to all clients and estimated its mean silhouette on the same random sample of 1,500. Higher scores indicate that clients generally sit closer to their own group than to the nearest alternative. The highest score was `r round(max(scores), 2)` for `r ks[which.max(scores)]` groups. Their observed default rates span `r sprintf("%.1f%% to %.1f%%", min(profiles[, 4]), max(profiles[, 4]))`. We will check whether the same balance and payment profiles recur when we refit on subsamples and inspect a scatterplot for overlap. If membership is unstable, we will describe the continuous balance and payment patterns. If the groups recur, we will report default-rate intervals and use a chi-square test to assess the association with October default. Those rates describe the groups and play no role in selecting them.
+
+# References
+
+Yeh and Lien (2009) study default probability prediction using these credit records. [Expert Systems with Applications](https://doi.org/10.1016/j.eswa.2007.12.020).
+
+Saito and Rehmsmeier (2015) discuss precision-recall curves for imbalanced outcomes. [PLOS ONE](https://doi.org/10.1371/journal.pone.0118432).
+
+For the clustering algorithm and silhouette diagnostic, see [Hartigan and Wong (1979)](https://doi.org/10.2307/2346830) and [Rousseeuw (1987)](https://doi.org/10.1016/0377-0427(87)90125-7).
+
+# Appendix: Processed dataset
 
 The processed `credit` dataframe contains `r fmt_n(nrow(credit))` clients and `r ncol(credit)` variables: 23 original predictors, the response, and four derived predictors. The table below lists every column in dataframe order. Monetary amounts are in New Taiwan dollars (NT$); ratios are unitless.
 
@@ -249,17 +338,3 @@ The processed `credit` dataframe contains `r fmt_n(nrow(credit))` clients and `r
 For the six repayment status vars, -1 denotes payment made on time and positive integers are months of delay. 
 Codes -2 and 0 remain separate levels with undocumented meanings. `ID` is excluded from 
 `credit` and kept separately as `client_id`.
-
-## Notes (delete this later when you add on)
-
-- Remember to use K-fold CV for model selection and to pick the hyperparameters
-- If any numeric variables that are associated w/ money are transformed for any of the 
-research questions, make sure to use `log1p` for non-negative values and a sign-preserving
-function for anything with a negative value.
-- Class imbalance exists between defaulting vs. non-defaulting
-  - use ROC/AUC and either F-score, balanced accuracy or some other method that takes this into 
-  account when evaluating models
-- If any of you choose to use clustering MAKE SURE you can vouch that the clustering is good before
-attempting to perform any analysis on how the clusters are different w.r.t. each other and the response 
-(default rate, etc.)
-  - probably dont want to use too many vars since we run into curse of dimensionality
