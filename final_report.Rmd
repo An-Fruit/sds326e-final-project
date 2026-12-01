@@ -1,6 +1,6 @@
 ---
 title: "What predicts next-month credit card default in Taiwan?"
-subtitle: "SDS 326E · Draft report"
+subtitle: "SDS 326E · Final report"
 author: "Andre Zhang, Joshua Bajowa, Emanuel Ondoy, and Walton Kunu"
 output:
   pdf_document: default
@@ -8,12 +8,26 @@ output:
     theme: readable
 header-includes:
   - \usepackage{float}
+  - \usepackage{fvextra}
+  - \AtBeginDocument{\RecustomVerbatimEnvironment{Highlighting}{Verbatim}{commandchars=\\\{\},breaklines=true,fontsize=\small}}
 fontsize: 11pt
 geometry: margin=1in
 ---
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = TRUE)
+# Motivation
+
+Credit cards give people flexibility when expenses come due before their next paycheck. That same flexibility can make it hard to tell when someone is starting to struggle with debt. A customer might carry a balance for months and still make every payment on time. For borrowers, falling behind can make it harder to get credit in the future. For lenders, it raises the possibility that the debt may go unpaid. We wanted to know what signs of that risk are visible in the months before a default. Using credit card records from Taiwan, we study how customers borrow and repay over time and how much those patterns tell us beyond basic information such as age and education.
+
+# Dataset introduction
+
+The [UCI Default of Credit Card Clients dataset](https://doi.org/10.24432/C55S3H) follows 30,000 clients in Taiwan from April through September 2005. Each row is one client. The 23 predictors cover credit limit, four demographic characteristics, and six monthly observations each of repayment status, statement balance, and payment amount. All monetary values are in New Taiwan dollars. The response is 1 if the client defaulted in October and 0 otherwise.
+
+# Data cleaning
+
+The CSV has two header rows. We use the second for column names and check that each client has one complete record. The monthly columns run backward from September to April, so PAY_0 is the most recent repayment status.
+
+```{r setup, echo=TRUE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = TRUE)
 options(scipen = 999)
 fmt_n <- function(x) format(x, big.mark = ",", scientific = FALSE, trim = TRUE)
 fmt_pct <- function(x) sprintf("%.2f%%", 100 * x)
@@ -64,18 +78,9 @@ n_over_limit <- sum(rowSums(
 ) > 0)
 ```
 
-# Introduction
+October default occurred for `r fmt_n(n_defaults)` clients (`r fmt_pct(default_rate)`). We found `r fmt_n(n_negative_bills)` clients with at least one negative statement balance and `r fmt_n(n_over_limit)` with at least one balance above their limit. We keep both because a statement can show a credit or an over-limit balance.
 
-If two clients each fell behind once in six months, does it matter which one fell behind most recently? We use six months of credit records to examine three aspects of October default: the timing of delays at a given delay frequency, the predictive contribution of financial history and demographics, and the extent to which balance and payment profiles distinguish clients with different default rates.
-
-The [UCI Default of Credit Card Clients dataset](https://doi.org/10.24432/C55S3H) follows `r fmt_n(n_clients)` clients in Taiwan from April through September 2005. Each row is one client. The 23 predictors cover credit limit, four demographic characteristics, and six monthly observations each of repayment status, statement balance, and payment amount. All monetary values are in New Taiwan dollars. In October, `r fmt_n(n_defaults)` clients defaulted (`r fmt_pct(default_rate)`).
-
-The original division of work credited Andre Zhang with the introduction and data preparation, Joshua Bajowa with the delay question, Emanuel Ondoy with the prediction question, and Walton Kunu with the clustering question.
-
-# Data and methods
-
-```{r prepare, include=FALSE}
-client_id <- credit_raw$ID
+```{r prepare}
 credit <- credit_raw[setdiff(names(credit_raw), "ID")]
 credit$SEX <- factor(credit$SEX, levels = c(1, 2), labels = c("Male", "Female"))
 credit$EDUCATION <- factor(
@@ -88,7 +93,7 @@ credit$MARRIAGE <- factor(
   labels = c("Married", "Single", "Other", "Unknown")
 )
 
-# transform
+# Keep the repayment codes as categories for modeling.
 for (nm in pay_cols) credit[[nm]] <- factor(credit_raw[[nm]])
 
 credit$delay_months <- rowSums(credit_raw[pay_cols] > 0)
@@ -123,23 +128,28 @@ show_figure <- function(plot, filename) {
 knitr::opts_chunk$set(fig.width = 8, fig.height = 4.4, fig.pos = "H")
 ```
 
-All clients have unique IDs and complete records. We exclude ID from all analyses. We keep negative balances and balances above the credit limit, and retain separate categories for undocumented education and marital-status codes. Repayment codes of -2, -1, and 0 remain distinct in the prediction models. Only a positive code counts as a recorded delay. Consecutive positive codes can describe one continuing episode.
+We exclude ID from the analyses and group undocumented education and marital-status codes under “Unknown.” We count a month as delayed when its repayment code is positive. Consecutive positive codes can describe one continuing episode.
 
-### Delay history
+# Question 1. Does the timing of a delay matter at the same delay frequency?
 
-We compare October rates among clients with a single delayed month, then fit logistic regressions adjusting for age, recorded sex, education, marital status, and log credit limit. Delay count enters as a factor. In the subset with at least one delay, we add the month of the most recent delay and compare nested models on the same observations. The month coefficient estimates a common odds ratio across delay counts.
+## Introduction
 
-### Prediction
+A client who fell behind in September might also have been late more often during the six months we observe. To separate timing from frequency, we first compare clients by delay count, then look at timing among clients with exactly one delayed month.
 
-We fit three logistic regressions using demographics alone, financial history alone, and both together. Financial predictors are credit limit plus all monthly statuses, bills, and payments. We pool status codes of three or more months late and apply a signed log of one plus the absolute value to monetary amounts. We use the same five outcome-stratified folds for all three models. ROC-AUC measures ranking, log loss assesses probabilities, and the precision-recall curve shows how the share of flagged clients who default changes as the model captures more defaults.
+## Data exploration
 
-### Financial profiles
+```{r delay-frequency}
+frequency_table <- with(credit, table(delay_months, default))
+frequency_summary <- data.frame(
+  Months = as.integer(rownames(frequency_table)),
+  Clients = rowSums(frequency_table),
+  Default_pct = 100 * prop.table(frequency_table, 1)[, "1"]
+)
+knitr::kable(frequency_summary, row.names = FALSE, digits = 1,
+             col.names = c("Delayed months", "Clients", "October default (%)"))
+```
 
-We calculate each client's average monthly bill and average monthly payment as percentages of credit limit. We apply an inverse hyperbolic sine transformation to compress extreme percentages and standardize both coordinates. We fit k-means with 20 starts for each of two through five groups, then choose the largest mean silhouette on a common sample of 1,500 clients. Default and repayment codes play no role in selecting the groups.
-
-# Results
-
-## 1. Clients with a September delay had higher October default odds
+Clients with no delayed months had a default rate of `r fmt_pct(frequency_summary$Default_pct[1] / 100)`. Among clients with one delayed month, the overall rate was `r fmt_pct(frequency_summary$Default_pct[2] / 100)`. We break that second group down by month below.
 
 ```{r delay, fig.cap="October default among clients with exactly one month of recorded delay. Labels give sample sizes. Lines are 95% Wilson intervals."}
 months <- c("Sep", "Aug", "Jul", "Jun", "May", "Apr")
@@ -166,6 +176,10 @@ show_figure(ggplot(timing, aes(month, 100 * rate)) +
 
 With frequency fixed at one delayed month, October default was `r fmt_pct(rates["Apr"])` for an April delay and `r fmt_pct(rates["Sep"])` for a September delay. To assess whether recency adds information beyond the number of delayed months, we expanded the comparison to all clients with a recorded delay.
 
+## Methods
+
+We compare October rates among clients with a single delayed month, then fit logistic regressions adjusting for age, recorded sex, education, marital status, and log credit limit. Delay count enters as a factor. In the subset with at least one delay, we add the month of the most recent delay and compare nested models on the same observations. The month coefficient estimates a common odds ratio across delay counts.
+
 ```{r associations}
 credit$recent <- factor(recent, levels = c(rev(months), "None"))
 base_model <- glm(default ~ log(LIMIT_BAL) + AGE + SEX + EDUCATION + MARRIAGE,
@@ -186,9 +200,36 @@ p_label <- function(p) if (p < .001) "< 0.001" else sprintf("= %.3f", p)
 support <- with(delayed, table(delay_months, droplevels(recent)))
 ```
 
+## Conclusion and analysis
+
 Across all clients, one delayed month versus none had an adjusted odds ratio of **`r fmt_or(freq_or)`** (95% confidence interval in parentheses). The overall test for frequency gave *p* `r p_label(lrt(base_model, frequency))`. Among the `r fmt_n(nrow(delayed))` clients with any delay, adding recency improved fit (*p* `r p_label(lrt(frequency_delayed, with_month))`). The adjusted September-versus-April odds ratio was **`r fmt_or(month_or)`**. This comparison draws on limited overlap: all `r fmt_n(sum(support[, "Apr"]))` clients whose last delay occurred in April had exactly one delayed month. The estimate therefore relies on the model's common month effect. Unmeasured differences in clients' circumstances could also explain part of the association.
 
-## 2. Most of the predictive gain came from financial history
+# Question 2. How much do financial history and demographics each add to default prediction?
+
+## Introduction
+
+Knowing that a recent delay matters leaves a practical question. How well can we rank clients by their risk of default using information available at the end of September? We compare the account history with four characteristics recorded for each client.
+
+## Data exploration
+
+We first compare clients who did and did not default. The medians summarize a typical client in each group before we fit a model.
+
+```{r prediction-exploration}
+bill_cor <- cor(credit[bill_cols])
+adjacent_cor <- bill_cor[cbind(1:5, 2:6)]
+by_outcome <- aggregate(
+  credit[c("AGE", "LIMIT_BAL", "delay_months")],
+  by = list(Default = credit$default), FUN = median
+)
+names(by_outcome) <- c("October default", "Age", "Limit (NT$)", "Delayed months")
+knitr::kable(by_outcome, caption = "Median client characteristics by October outcome.")
+```
+
+The median credit limit was NT\$`r fmt_n(by_outcome[[3]][2])` among clients who defaulted and NT\$`r fmt_n(by_outcome[[3]][1])` among those who did not. Balances also tracked closely from one statement to the next. Correlations between adjacent months ranged from `r sprintf("%.2f", min(adjacent_cor))` to `r sprintf("%.2f", max(adjacent_cor))`. With that much overlap, we evaluate the financial predictors together.
+
+## Methods
+
+We fit three logistic regressions using demographics alone, financial history alone, and both together. Financial predictors are credit limit plus all monthly statuses, bills, and payments. We pool status codes of three or more months late and apply a signed log of one plus the absolute value to monetary amounts. We use the same five outcome-stratified folds for all three models. ROC-AUC measures ranking, log loss assesses probabilities, and the precision-recall curve shows how the share of flagged clients who default changes as the model captures more defaults.
 
 ```{r validation}
 model_data <- credit
@@ -245,6 +286,8 @@ group_fold <- sample(rep(1:5, length.out = max(profile_id)))[profile_id]
 group_auc <- apply(validate(group_fold), 2, function(p) auc(y, p))
 ```
 
+## Conclusion and analysis
+
 Adding financial history to demographics raised pooled AUC by `r sprintf("%.4f", diff(metrics[c("Demographic","Combined"),1]))`. Adding demographics to financial history raised it by only `r sprintf("%.4f", diff(metrics[c("Financial","Combined"),1]))` (within-fold changes from `r sprintf("%.4f to %.4f", min(fold_auc["Combined",]-fold_auc["Financial",]), max(fold_auc["Combined",]-fold_auc["Financial",]))`). Log loss also favored the combined model. In a second five-fold split keeping identical predictor profiles together, AUCs were `r paste(sprintf("%.3f", group_auc), collapse=", ")` for the demographic, financial, and combined models, respectively.
 
 ```{r precision-recall, fig.cap="Precision and recall on held-out clients. The dashed line marks the October default prevalence."}
@@ -260,7 +303,29 @@ show_figure(ggplot(curves, aes(recall, precision, colour = model)) +
 
 Average precision was `r sprintf("%.3f", metrics["Financial",3])` for financial history alone, compared with a prevalence baseline of `r sprintf("%.3f", mean(y))`. The two financial models trace similar curves. The marginal gain from demographics is small for this model family and this cohort.
 
-## 3. Balance and payment profiles had only a small default-rate gap
+# Question 3. Do balance and payment patterns form groups with different default rates?
+
+## Introduction
+
+Two clients can owe the same amount while using very different shares of their credit limits. We look for groups of clients who carry similar balances and make similar payments relative to their limits, then compare October default across those groups.
+
+## Data exploration
+
+For each client we divide the six-month average bill and payment by the credit limit. The table gives the spread across clients in the original percentage units.
+
+```{r profile-exploration}
+ratio_summary <- sapply(credit[cluster_predictors], function(x) {
+  quantile(100 * x, c(.1, .5, .9, .99))
+})
+colnames(ratio_summary) <- c("Mean balance (% of limit)", "Mean payment (% of limit)")
+knitr::kable(ratio_summary, digits = 2, caption = "Percentiles across clients.")
+```
+
+The median balance was `r sprintf("%.1f", ratio_summary[2, 1])`% of the limit and the median payment was `r sprintf("%.1f", ratio_summary[2, 2])`% per month. Giving the two measures comparable scales keeps balances from dominating the distance calculation.
+
+## Methods
+
+We calculate each client's average monthly bill and average monthly payment as percentages of credit limit. We apply an inverse hyperbolic sine transformation to compress extreme percentages and standardize both coordinates. We fit k-means with 20 starts for each of two through five groups, then choose the largest mean silhouette on a common sample of 1,500 clients. We leave delay count out of the clustering so we can see whether balances and payments alone separate clients by October risk. We use default only after assigning the groups.
 
 ```{r clustering}
 z <- scale(asinh(100 * as.matrix(credit[cluster_predictors])))
@@ -298,6 +363,8 @@ agreement <- replicate(20, {
   max(agree, 1 - agree)
 })
 ```
+
+## Conclusion and analysis
 
 Two groups had the highest silhouette (`r sprintf("%.2f", max(scores))`). The alternatives scored `r paste(sprintf("%.3f", scores[-1]), collapse=", ")` for three, four, and five groups, respectively. The table orders the two selected groups by median relative balance. To check membership stability, we refit the two centers on 20 random half-samples in the same standardized coordinates. On the omitted clients, median agreement with the full-data partition after matching labels was `r fmt_pct(median(agreement))`. The scatterplot shows that a stable division can still cut through a continuous range of behavior.
 
